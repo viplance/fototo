@@ -1,0 +1,16 @@
+.build/
+build/
+.DS_Store
+FototoStore.xcodeproj/
+dist/
+*.provisionprofile
+
+# Local signing material and environment overrides
+*.mobileprovision
+*.p12
+*.pfx
+*.p8
+*.key
+.env
+.env.*
+*.pem

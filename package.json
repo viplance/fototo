@@ -1,0 +1,17 @@
+{
+  "name": "fototo",
+  "version": "1.0.0",
+  "description": "Native macOS batch photo editor",
+  "private": true,
+  "scripts": {
+    "start": "node scripts/build.mjs --open",
+    "build:app": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs --test",
+    "release": "node scripts/release.mjs",
+    "release:local": "node scripts/release.mjs --skip-notarize",
+    "clean": "rm -rf build .build",
+    "build:icons": "node scripts/build-icons.mjs",
+    "build:appstore": "node scripts/build-appstore.mjs",
+    "build:appstore:local": "node scripts/build-appstore.mjs --local"
+  }
+}

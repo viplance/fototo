@@ -297,20 +297,10 @@ final class Editor: ObservableObject {
         }
     }
 
-    func confirmMoveToTrash() {
+    func moveSelectionToTrash() {
         guard canMoveToTrash else { return }
         let batch = photos.filter { selected.contains($0) }
         guard !batch.isEmpty else { return }
-
-        let confirmation = NSAlert()
-        confirmation.alertStyle = .warning
-        confirmation.messageText = L.text(.trashQuestion)
-        confirmation.informativeText = String(format: L.text(.trashCount), batch.count)
-        let cancel = confirmation.addButton(withTitle: L.text(.cancel))
-        cancel.keyEquivalent = "\u{1b}"
-        let move = confirmation.addButton(withTitle: L.text(.moveToTrash))
-        move.hasDestructiveAction = true
-        guard confirmation.runModal() == .alertSecondButtonReturn else { return }
 
         movingToTrash = true
         Task {

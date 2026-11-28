@@ -33,7 +33,7 @@ Requires macOS 14 or later. Choose JPG, PNG, or HEIC for export.
 
 ## App Review notes
 
-No sign-in or internet connection is needed. To test, choose **Open Folder** and select a folder with images. Select several photos using Command-click or Command-A, adjust an item in the right panel, select **Process**, review the export options, and pick a writable destination. Process saves full-resolution images. Choose HEIC and toggle HDR to test HDR HEIC export. To test Trash, select a disposable image and press Backspace. A confirmation is shown before the app moves that file to the macOS Trash.
+No sign-in or internet connection is needed. To test, choose **Open Folder** and select a folder with images. Select several photos using Command-click or Command-A, adjust an item in the right panel, select **Process**, review the export options, and pick a writable destination. Process saves full-resolution images. Choose HEIC and toggle HDR to test HDR HEIC export. To test Trash, select a disposable image and press Backspace. The app moves the selected file directly to the macOS Trash.
 
 The App Store build uses user-selected folder access in App Sandbox. The Help menu includes the privacy policy and developer contact link.
 

@@ -12,7 +12,7 @@ struct Smoke {
         checkHDRColor()
         for strings in L.translations.values {
             precondition(strings.count == L.allCases.count)
-            for key in [L.done, .failed, .of, .processing, .trashCount] {
+            for key in [L.done, .failed, .of, .processing] {
                 let index = L.allCases.firstIndex(of: key)!
                 precondition(strings[index].components(separatedBy: "%d").count ==
                              L.translations["en"]![index].components(separatedBy: "%d").count)

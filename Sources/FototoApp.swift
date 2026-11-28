@@ -47,7 +47,7 @@ struct FototoApp: App {
                     .disabled(editor.progress != nil)
             }
             CommandGroup(after: .pasteboard) {
-                Button(L.text(.moveToTrash)) { editor.confirmMoveToTrash() }
+                Button(L.text(.moveToTrash)) { editor.moveSelectionToTrash() }
                     .disabled(!editor.canMoveToTrash)
                 Button(L.text(.selectAll)) { editor.all() }.keyboardShortcut("a")
                     .disabled(editor.photos.isEmpty || editor.progress != nil)
@@ -100,7 +100,7 @@ private struct GalleryShortcuts: NSViewRepresentable {
                 let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
                 if modifiers.isEmpty, event.keyCode == UInt16(kVK_Delete) {
                     guard editor.canMoveToTrash else { return event }
-                    if !event.isARepeat { Task { editor.confirmMoveToTrash() } }
+                    if !event.isARepeat { editor.moveSelectionToTrash() }
                 } else if modifiers == .command,
                    !editor.photos.isEmpty,
                    key == "a" || (event.keyCode == UInt16(kVK_ANSI_A) && key.unicodeScalars.contains { !$0.isASCII }) {

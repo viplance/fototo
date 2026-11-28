@@ -4,7 +4,7 @@ Fototo is a native batch photo editor for macOS 14 and later.
 
 ## Edit photos
 
-Open a folder from the sidebar or press ⌘O. Select photos in the filmstrip. Command-click adds or removes individual photos, Shift-click selects a range, and ⌘A selects all. Use the arrow keys to switch photos. Backspace asks you to confirm before moving the selected files to the macOS Trash.
+Open a folder from the sidebar or press ⌘O. Select photos in the filmstrip. Command-click adds or removes individual photos, Shift-click selects a range, and ⌘A selects all. Use the arrow keys to switch photos. Backspace moves the selected files to the macOS Trash.
 
 In single-photo view, pinch on the trackpad or press `+` or `−` to zoom around the point under the pointer. At its smallest size, the photo fits the full width or height of the preview. Drag or scroll to pan a magnified photo. Hold the mouse button on the photo or hold Space to see the original. Release to return to the edited preview. Double-click a slider in the adjustments panel to reset that setting.
 

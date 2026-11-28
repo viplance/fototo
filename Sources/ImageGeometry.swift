@@ -41,10 +41,25 @@ struct ImageGeometry: Codable, Equatable, Sendable {
         return crop.map { Self.pixelCrop($0, in: resized).size } ?? resized
     }
 
+    mutating func setWidth(_ value: Int?) {
+        width = value
+        if value != nil { height = nil }
+    }
+
+    mutating func setHeight(_ value: Int?) {
+        height = value
+        if value != nil { width = nil }
+    }
+
     private func resizeTarget(for input: CGSize) -> CGSize {
-        let w = width.map(Double.init) ?? (height.map { (Double($0) * input.width / input.height).rounded() } ?? input.width)
-        let h = height.map(Double.init) ?? (width.map { (Double($0) * input.height / input.width).rounded() } ?? input.height)
-        return CGSize(width: max(1, w), height: max(1, h))
+        // Older sidecars can contain both dimensions. Use width as their reference.
+        if let width {
+            return CGSize(width: CGFloat(width), height: max(1, (CGFloat(width) * input.height / input.width).rounded()))
+        }
+        if let height {
+            return CGSize(width: max(1, (CGFloat(height) * input.width / input.height).rounded()), height: CGFloat(height))
+        }
+        return input
     }
 
     private static func pixelCrop(_ crop: CGRect, in size: CGSize) -> CGRect {
@@ -83,11 +98,11 @@ struct ImageGeometry: Codable, Equatable, Sendable {
                 guard target.width <= CGFloat(Self.pixelLimit), target.height <= CGFloat(Self.pixelLimit),
                       target.width * target.height <= 100_000_000 else { throw OutputTooLarge() }
             }
-            let x = target.width / image.extent.width
-            let y = target.height / image.extent.height
-            image = image.applyingFilter("CILanczosScaleTransform", parameters: [
-                kCIInputScaleKey: y, kCIInputAspectRatioKey: x / y
-            ]).cropped(to: CGRect(origin: .zero, size: target))
+            let scale = max(target.width / image.extent.width, target.height / image.extent.height)
+            let scaled = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale])
+            let center = CGAffineTransform(translationX: (target.width - scaled.extent.width) / 2,
+                                           y: (target.height - scaled.extent.height) / 2)
+            image = scaled.transformed(by: center).cropped(to: CGRect(origin: .zero, size: target))
         }
 
         if let crop {

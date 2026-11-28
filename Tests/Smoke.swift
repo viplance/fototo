@@ -395,16 +395,19 @@ struct Smoke {
         geometry.rotate(clockwise: true)
         precondition(geometry.turns == 1 && geometry.crop == CGRect(x: 0.25, y: 0.25, width: 0.75, height: 0.5))
         precondition(geometry.croppedPixelSize(size) == CGSize(width: 48, height: 48))
-        geometry.width = 32
+        geometry.setWidth(32)
         precondition(geometry.resizedPixelSize(size) == CGSize(width: 32, height: 48))
         let thumbnail = Imaging.thumbnail(source, size: 96)!
         let proportional = Imaging.adjustedPreview(thumbnail, adjustments: .init(), geometry: geometry.withoutCrop, limit: 96)!
         precondition(proportional.width == 32 && proportional.height == 48)
-        geometry.height = 20
-        precondition(geometry.resizedPixelSize(size) == CGSize(width: 32, height: 20))
-        precondition(geometry.croppedPixelSize(size) == CGSize(width: 24, height: 10))
+        var legacy = geometry
+        legacy.height = 20
+        precondition(legacy.resizedPixelSize(size) == CGSize(width: 32, height: 48))
+        geometry.setHeight(30)
+        precondition(geometry.width == nil && geometry.resizedPixelSize(size) == CGSize(width: 20, height: 30))
+        precondition(geometry.croppedPixelSize(size) == CGSize(width: 15, height: 15))
         let resized = Imaging.adjustedPreview(thumbnail, adjustments: .init(), geometry: geometry.withoutCrop, limit: 96)!
-        precondition(resized.width == 32 && resized.height == 20)
+        precondition(resized.width == 20 && resized.height == 30)
 
         let editor = Editor()
         editor.photos = [source]
@@ -420,10 +423,10 @@ struct Smoke {
 
         let output = try Imaging.export(source, to: folder, adjustments: .init(),
                                         options: .init(prefix: "Geometry-", format: .png), geometry: geometry)
-        precondition(Imaging.pixelSize(output) == CGSize(width: 24, height: 10))
+        precondition(Imaging.pixelSize(output) == CGSize(width: 15, height: 15))
         let rendered = CIImage(contentsOf: output)!
-        let rgb = sampleRGB(rendered, x: 22, y: 8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
-        precondition(rgb[2] > 0.35, "A non-uniform resize must fill the full output frame")
+        let rgb = sampleRGB(rendered, x: 13, y: 13, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        precondition(rgb[2] > 0.35, "A proportional resize must fill the full output frame")
         let data = try JSONEncoder().encode(PhotoEdits(geometry: geometry))
         let saved = try JSONDecoder().decode(PhotoEdits.self, from: data)
         precondition(saved.geometry == geometry)

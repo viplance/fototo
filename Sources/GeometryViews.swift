@@ -23,12 +23,12 @@ struct GeometryInspector: View {
             PixelEntry(label: L.text(.widthPixels), value: common(dimensions.map(\.width)),
                        placeholder: dimension(resizedSize?.width), live: true) { value in
                 guard editor.selected == selection else { return }
-                editor.editGeometry { $0.width = value }
+                editor.editGeometry { $0.setWidth(value) }
             }
-            PixelEntry(label: L.text(.heightPixels), value: common(dimensions.map(\.height)),
+            PixelEntry(label: L.text(.heightPixels), value: common(dimensions.map { $0.width == nil ? $0.height : nil }),
                        placeholder: dimension(resizedSize?.height), live: true) { value in
                 guard editor.selected == selection else { return }
-                editor.editGeometry { $0.height = value }
+                editor.editGeometry { $0.setHeight(value) }
             }
             Toggle(L.text(.crop), isOn: Binding(get: { geometry?.crop != nil }, set: { enabled in
                 editor.editGeometry { $0.crop = enabled ? ImageGeometry.centeredCrop : nil }

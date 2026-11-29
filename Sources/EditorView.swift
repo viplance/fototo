@@ -29,9 +29,7 @@ struct EditorView: View {
                 .disabled(editor.progress != nil)
         }
         .frame(minWidth: 800, minHeight: 510)
-        .background(GalleryShortcuts(editor: editor) {
-            clipboard.copy(editor.exportSelection(), options: lastExportOptions)
-        })
+        .background(GalleryShortcuts(editor: editor, copy: copySelection))
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             editor.flushFolderEdits()
         }
@@ -59,6 +57,10 @@ struct EditorView: View {
             get: { editor.progress != nil || editor.result != nil },
             set: { if !$0, editor.progress == nil { editor.result = nil } }
         )
+    }
+
+    private func copySelection() {
+        clipboard.copy(editor.exportSelection(), options: lastExportOptions)
     }
 
     private func beginExport() {
@@ -163,6 +165,9 @@ struct EditorView: View {
                 Text(String(format: L.text(.of), editor.selected.count, editor.photos.count))
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                Button(action: copySelection) {
+                    Label(L.text(.copy), systemImage: "doc.on.doc").labelStyle(.iconOnly)
+                }.help(L.text(.copy)).disabled(editor.selected.isEmpty)
                 Button { editor.all() } label: {
                     Label(L.text(.selectAll), systemImage: "square.dashed").labelStyle(.iconOnly)
                 }.help(L.text(.selectAll)).disabled(editor.photos.isEmpty)

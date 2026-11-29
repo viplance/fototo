@@ -11,6 +11,7 @@ struct EditorView: View {
     @State private var lastExportOptions = ExportOptions(overwriteExisting: true)
     @State private var pendingExportOptions: ExportOptions?
     @State private var selectionFromFilmstrip: Set<URL>?
+    @StateObject private var clipboard = PhotoClipboard()
     private let fm = FileManager.default
 
     init(editor: Editor, ai: AIEditor? = nil) {
@@ -28,6 +29,9 @@ struct EditorView: View {
                 .disabled(editor.progress != nil)
         }
         .frame(minWidth: 800, minHeight: 510)
+        .background(GalleryShortcuts(editor: editor) {
+            clipboard.copy(editor.exportSelection(), options: lastExportOptions)
+        })
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             editor.flushFolderEdits()
         }
@@ -43,6 +47,10 @@ struct EditorView: View {
         .sheet(isPresented: exportStatusPresented) {
             ExportStatusView(editor: editor)
                 .interactiveDismissDisabled(editor.progress != nil)
+        }
+        .sheet(isPresented: Binding(get: { clipboard.progress != nil }, set: { _ in })) {
+            ClipboardProgressView(clipboard: clipboard)
+                .interactiveDismissDisabled()
         }
     }
 
@@ -389,16 +397,7 @@ private struct ExportStatusView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let progress = editor.progress {
-                ProgressView(value: Double(progress.completed), total: Double(progress.total)) {
-                    Text(L.text(.savingFiles)).font(.headline)
-                } currentValueLabel: {
-                    Text(progress.cancelling ? L.text(.cancelling) :
-                         String(format: L.text(.processing), progress.completed, progress.total))
-                }
-                Button(L.text(.cancel)) { editor.cancelExport() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(progress.cancelling)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                BatchProgressView(title: L.text(.savingFiles), progress: progress, cancel: editor.cancelExport)
             } else if let result = editor.result {
                 if result.cancelled { Text(L.text(.exportCancelled)).font(.headline) }
                 Text(String(format: L.text(.done), result.saved)).font(.headline)
@@ -416,6 +415,39 @@ private struct ExportStatusView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }.padding(22).frame(width: 420)
+    }
+}
+
+private struct ClipboardProgressView: View {
+    @ObservedObject var clipboard: PhotoClipboard
+
+    var body: some View {
+        if let progress = clipboard.progress {
+            BatchProgressView(title: L.text(.copyingPhotos), progress: progress, cancel: clipboard.cancel)
+                .padding(22)
+                .frame(width: 420)
+        }
+    }
+}
+
+private struct BatchProgressView: View {
+    let title: String
+    let progress: Editor.ExportProgress
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ProgressView(value: Double(progress.completed), total: Double(progress.total)) {
+                Text(title).font(.headline)
+            } currentValueLabel: {
+                Text(progress.cancelling ? L.text(.cancelling) :
+                     String(format: L.text(.processing), progress.completed, progress.total))
+            }
+            Button(L.text(.cancel), action: cancel)
+                .keyboardShortcut(.cancelAction)
+                .disabled(progress.cancelling)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
     }
 }
 
@@ -1003,6 +1035,72 @@ struct FolderRow: View {
             }.value
             guard !Task.isCancelled else { return }
             children = folders
+        }
+    }
+}
+
+// Handle gallery shortcuts before AppKit routes keys to the focused control.
+private struct GalleryShortcuts: NSViewRepresentable {
+    let editor: Editor
+    let copy: () -> Void
+
+    func makeNSView(context: Context) -> ShortcutView {
+        let view = ShortcutView()
+        view.editor = editor
+        view.copy = copy
+        return view
+    }
+
+    func updateNSView(_ view: ShortcutView, context: Context) {
+        view.editor = editor
+        view.copy = copy
+    }
+
+    static func dismantleNSView(_ view: ShortcutView, coordinator: ()) {
+        view.removeMonitor()
+    }
+
+    final class ShortcutView: NSView {
+        weak var editor: Editor?
+        var copy: (() -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeMonitor()
+            guard window != nil else { return }
+
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window,
+                      window.attachedSheet == nil, NSApp.modalWindow == nil,
+                      !(window.firstResponder is NSTextView),
+                      let editor = self.editor,
+                      let key = event.charactersIgnoringModifiers?.lowercased()
+                else { return event }
+
+                let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+                if modifiers.isEmpty, event.keyCode == UInt16(kVK_Delete) {
+                    guard editor.canMoveToTrash else { return event }
+                    if !event.isARepeat { editor.moveSelectionToTrash() }
+                } else if modifiers == .command, !editor.selected.isEmpty,
+                          key == "c" || (event.keyCode == UInt16(kVK_ANSI_C) && key.unicodeScalars.contains { !$0.isASCII }) {
+                    if !event.isARepeat { self.copy?() }
+                } else if modifiers == .command,
+                   !editor.photos.isEmpty,
+                   key == "a" || (event.keyCode == UInt16(kVK_ANSI_A) && key.unicodeScalars.contains { !$0.isASCII }) {
+                    if !event.isARepeat { editor.all() }
+                } else {
+                    return event
+                }
+                return nil
+            }
+        }
+
+        func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
         }
     }
 }

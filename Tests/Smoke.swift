@@ -395,6 +395,7 @@ struct Smoke {
         precondition(unchanged == corrupt)
     }
 
+    @MainActor
     static func checkSharing(source: URL) async throws {
         let photos = [Editor.ExportItem(url: source, adjustments: .init(hdr: true, brightness: 0.15))]
         let options = ExportOptions(prefix: "Shared-", suffix: "-Edited", format: .heic, quality: 0.8)
@@ -404,6 +405,38 @@ struct Smoke {
         precondition(PhotoSharing.providers(for: photos, options: overwrite).first?.suggestedName == "Test.heic")
         let invalidName = ExportOptions(prefix: "../", format: .jpeg)
         precondition(PhotoSharing.providers(for: photos, options: invalidName).first?.suggestedName == "Test.jpg")
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let parent = source.deletingLastPathComponent()
+        let single = try PhotoClipboard.prepare(PhotoSharing.items(for: photos, options: options), in: parent)
+        defer { try? FileManager.default.removeItem(at: single.directory) }
+        try single.write(to: pasteboard)
+        let copiedImage = pasteboard.data(forType: NSPasteboard.PasteboardType(UTType.heic.identifier))
+        precondition(copiedImage == single.image)
+        precondition(pasteboard.pasteboardItems?.first?.string(forType: .fileURL) == single.files[0].absoluteString)
+        let multiple = try PhotoClipboard.prepare(PhotoSharing.items(for: photos + photos, options: options), in: parent)
+        defer { try? FileManager.default.removeItem(at: multiple.directory) }
+        try multiple.write(to: pasteboard)
+        precondition(pasteboard.pasteboardItems?.compactMap { $0.string(forType: .fileURL) }
+                     == multiple.files.map(\.absoluteString))
+        precondition(multiple.files.map(\.lastPathComponent) == providers.compactMap(\.suggestedName))
+
+        let cancelledFolder = parent.appendingPathComponent("cancelled-clipboard", isDirectory: true)
+        let change = pasteboard.changeCount
+        let pendingItems = PhotoSharing.items(for: photos + photos, options: options)
+        let cancelled = Task.detached {
+            try PhotoClipboard.prepare(pendingItems, in: cancelledFolder) { count in
+                if count == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        do {
+            _ = try await cancelled.value
+            preconditionFailure("A cancelled copy must stop preparing the remaining pictures")
+        } catch is CancellationError {
+            let leftovers = try FileManager.default.contentsOfDirectory(atPath: cancelledFolder.path)
+            precondition(leftovers.isEmpty && pasteboard.changeCount == change)
+        }
 
         let type = UTType.heic.identifier
         let provider = providers[0]

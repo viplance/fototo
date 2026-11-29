@@ -77,6 +77,40 @@ struct ExportOptions: Sendable {
     }
 }
 
+@MainActor
+final class PhotoPreviewCache {
+    private final class Entry {
+        let revision: Int
+        let adjustments: Adjustments
+        let geometry: ImageGeometry
+        let image: CGImage
+
+        init(revision: Int, adjustments: Adjustments, geometry: ImageGeometry, image: CGImage) {
+            self.revision = revision
+            self.adjustments = adjustments
+            self.geometry = geometry
+            self.image = image
+        }
+    }
+
+    private let entries = NSCache<NSURL, Entry>()
+
+    init() { entries.totalCostLimit = 20 * 1024 * 1024 }
+
+    func image(for url: URL, revision: Int, adjustments: Adjustments, geometry: ImageGeometry) -> CGImage? {
+        guard let entry = entries.object(forKey: url as NSURL),
+              entry.revision == revision, entry.adjustments == adjustments, entry.geometry == geometry else { return nil }
+        return entry.image
+    }
+
+    func save(_ image: CGImage, for url: URL, revision: Int, adjustments: Adjustments, geometry: ImageGeometry) {
+        entries.setObject(Entry(revision: revision, adjustments: adjustments, geometry: geometry, image: image),
+                          forKey: url as NSURL, cost: image.bytesPerRow * image.height)
+    }
+
+    func removeAll() { entries.removeAllObjects() }
+}
+
 enum Imaging {
     static let context = CIContext()
     private static let writableTypes = Set(CGImageDestinationCopyTypeIdentifiers() as? [String] ?? [])
@@ -90,13 +124,25 @@ enum Imaging {
     ]
 
     static func photos(in folder: URL) throws -> [URL] {
-        try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
-                                                    options: .skipsHiddenFiles)
-            .filter {
-                supported.contains($0.pathExtension.lowercased()) &&
-                (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-            }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        try photoCatalog(in: folder, includeAI: false).photos
+    }
+
+    static func photoCatalog(in folder: URL, includeAI: Bool = true) throws -> (photos: [URL], aiSources: Set<URL>) {
+        let entries = try FileManager.default.contentsOfDirectory(at: folder,
+                                                                  includingPropertiesForKeys: [.isRegularFileKey],
+                                                                  options: .skipsHiddenFiles)
+        let photos = entries.filter {
+            supported.contains($0.pathExtension.lowercased()) &&
+            (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        guard includeAI else { return (photos, []) }
+
+        let sidecars = Set(entries.lazy.filter { $0.pathExtension == "ai" }.map(\.lastPathComponent))
+        let aiSources = photos.filter { photo in
+            let candidate = photo.appendingPathExtension("ai")
+            return sidecars.contains(candidate.lastPathComponent) && isAIImage(candidate)
+        }
+        return (photos, Set(aiSources))
     }
 
     static func preview(_ url: URL, size: Int, adjustments: Adjustments = .init()) -> CGImage? {
@@ -104,8 +150,24 @@ enum Imaging {
         return adjustedPreview(original, adjustments: adjustments)
     }
 
+    static func isAIImage(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let type = CGImageSourceGetType(source) as String? else { return false }
+        return [UTType.png.identifier, UTType.jpeg.identifier, UTType.webP.identifier].contains(type)
+    }
+
+    private static func photoSource(_ url: URL) -> CGImageSource? {
+        if url.pathExtension == "ai" {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return CGImageSourceCreateWithData(data as CFData, nil)
+        }
+        return CGImageSourceCreateWithURL(url as CFURL, nil)
+    }
+
     static func pixelSize(_ url: URL) -> CGSize? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard let source = photoSource(url),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
@@ -114,10 +176,11 @@ enum Imaging {
     }
 
     static func thumbnail(_ url: URL, size: Int) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard let source = photoSource(url) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: size
         ] as CFDictionary)
     }
@@ -198,9 +261,11 @@ enum Imaging {
                            geometry: ImageGeometry = .init()) throws -> Data {
         try Task.checkCancellation()
         let hdrOutput = adjustments.hdr && type == .heic
-        guard let input = CIImage(contentsOf: source, options: [
-            .applyOrientationProperty: true, .toneMapHDRtoSDR: true
-        ]) else { throw CocoaError(.fileReadCorruptFile) }
+        let inputOptions: [CIImageOption: Any] = [.applyOrientationProperty: true, .toneMapHDRtoSDR: true]
+        let decoded = source.pathExtension == "ai"
+            ? CIImage(data: try Data(contentsOf: source), options: inputOptions)
+            : CIImage(contentsOf: source, options: inputOptions)
+        guard let input = decoded else { throw CocoaError(.fileReadCorruptFile) }
 
         let adjusted = try geometry.apply(to: adjustments.apply(to: input))
         let quality = min(max(quality, 0), 1)
@@ -231,7 +296,7 @@ enum Imaging {
     @discardableResult
     static func export(_ source: URL, to folder: URL, adjustments: Adjustments,
                        options: ExportOptions = .init(), geometry: ImageGeometry = .init(), sourcePaths: Set<String> = [],
-                       writtenPaths: Set<String> = []) throws -> URL {
+                       writtenPaths: Set<String> = [], imageSource: URL? = nil) throws -> URL {
         try Task.checkCancellation()
         guard options.isValid else { throw CocoaError(.fileWriteInvalidFileName) }
         let output = options.outputFormat(for: source, hdr: adjustments.hdr)
@@ -246,7 +311,7 @@ enum Imaging {
         } else {
             type = output.fileType
         }
-        let data = try exportData(source, adjustments: adjustments, type: type, quality: options.quality, geometry: geometry)
+        let data = try exportData(imageSource ?? source, adjustments: adjustments, type: type, quality: options.quality, geometry: geometry)
 
         if options.overwriteExisting {
             let destination = folder.appendingPathComponent(source.lastPathComponent)

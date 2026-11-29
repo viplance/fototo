@@ -27,13 +27,14 @@ Edit a whole folder of photos in a few clicks. Open a folder, browse it in the f
 - Adjust brightness, contrast, saturation, warmth, and color balance.
 - Bring out subtle color and detail with the HDR option and export an HDR HEIC.
 - Combine shared batch adjustments with individual photo edits and save the results to a folder you choose.
-- Work offline with an interface in English, Russian, Turkish, Arabic, Japanese, Spanish, or French.
+- Use an OpenAI or Gemini API key for optional AI edits on selected photos.
+- Work offline for standard editing with an interface in English, Russian, Turkish, Arabic, Japanese, Spanish, or French.
 
 Requires macOS 14 or later. Choose JPG, PNG, or HEIC for export.
 
 ## App Review notes
 
-No sign-in or internet connection is needed. To test, choose **Open Folder** and select a folder with images. Select several photos using Command-click or Command-A, adjust an item in the right panel, select **Process**, review the export options, and pick a writable destination. Process saves full-resolution images. Choose HEIC and toggle HDR to test HDR HEIC export. To test Trash, select a disposable image and press Backspace. The app moves the selected file directly to the macOS Trash.
+Standard editing opens without sign-in or internet. The optional AI panel requires internet and your own OpenAI or Gemini API key. To test, choose **Open Folder** and select a folder with images. Select several photos using Command-click or Command-A, adjust an item in the right panel, select **Process**, review the export options, and pick a writable destination. Process saves full-resolution images. Choose HEIC and toggle HDR to test HDR HEIC export. To test Trash, select a disposable image and press Backspace. The app moves the selected file directly to the macOS Trash.
 
 The App Store build uses user-selected folder access in App Sandbox. The Help menu includes the privacy policy and developer contact link.
 

@@ -5,8 +5,19 @@ const target = process.arch === 'arm64' ? 'arm64-apple-macos14' : 'x86_64-apple-
 const sources = (await readdir(root + 'Sources')).filter(name => name.endsWith('.swift'));
 const swift = ['swiftc', '-target', target, '-module-cache-path', root + '.build/modules', '-O'];
 await mkdir(root + '.build', { recursive: true });
+const galleryTest = process.argv.indexOf('--test-gallery');
+if (galleryTest !== -1) {
+  const folder = process.argv[galleryTest + 1];
+  if (!folder) throw new Error('Usage: npm run test:gallery -- <photo-folder>');
+  const executable = root + '.build/gallery-performance';
+  run('xcrun', [...swift, '-D', 'GALLERY_PERFORMANCE_TEST',
+    ...sources.filter(name => name !== 'FototoApp.swift').map(name => 'Sources/' + name),
+    'Tests/GalleryPerformance.swift', '-o', executable]);
+  run(executable, [folder]);
+  process.exit(0);
+}
 if (process.argv.includes('--test')) {
-  run('xcrun', [...swift, 'Sources/Imaging.swift', 'Sources/Localization.swift', 'Sources/Editor.swift', 'Sources/FolderEdits.swift', 'Sources/PhotoSharing.swift', 'Sources/PhotoViewport.swift', 'Sources/ImageGeometry.swift',
+  run('xcrun', [...swift, 'Sources/Imaging.swift', 'Sources/Localization.swift', 'Sources/Editor.swift', 'Sources/AIService.swift', 'Sources/FolderEdits.swift', 'Sources/PhotoSharing.swift', 'Sources/PhotoViewport.swift', 'Sources/ImageGeometry.swift',
     'Tests/Smoke.swift', '-o', root + '.build/smoke']);
   run(root + '.build/smoke', []);
   process.exit(0);

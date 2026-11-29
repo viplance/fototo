@@ -1,19 +1,27 @@
 import Carbon.HIToolbox
+import QuartzCore
 import SwiftUI
 
 struct EditorView: View {
     @ObservedObject var editor: Editor
-    private enum InspectorSection { case adjustments, geometry }
+    private enum InspectorSection { case adjustments, geometry, ai }
     @State private var section: InspectorSection? = .adjustments
+    @StateObject private var ai: AIEditor
     @State private var showsExportOptions = false
-    @State private var lastExportOptions = ExportOptions()
+    @State private var lastExportOptions = ExportOptions(overwriteExisting: true)
     @State private var pendingExportOptions: ExportOptions?
+    @State private var selectionFromFilmstrip: Set<URL>?
     private let fm = FileManager.default
+
+    init(editor: Editor, ai: AIEditor? = nil) {
+        self.editor = editor
+        _ai = StateObject(wrappedValue: ai ?? AIEditor())
+    }
 
     var body: some View {
         HSplitView {
             sidebar.frame(minWidth: 176, idealWidth: 212, maxWidth: 320)
-                .disabled(editor.movingToTrash || editor.progress != nil)
+                .disabled(editor.movingToTrash || editor.progress != nil || editor.aiRunning)
             gallery.frame(minWidth: 360, maxWidth: .infinity)
                 .disabled(editor.progress != nil)
             inspector.frame(minWidth: 220, idealWidth: 254, maxWidth: 340)
@@ -28,7 +36,7 @@ struct EditorView: View {
             ExportOptionsView(options: lastExportOptions, photos: editor.exportSelection()) { options in
                 pendingExportOptions = options
                 lastExportOptions = options
-                lastExportOptions.overwriteExisting = false
+                lastExportOptions.overwriteExisting = true
                 showsExportOptions = false
             }
         }
@@ -99,11 +107,13 @@ struct EditorView: View {
                 } else if let error = editor.folderError {
                     Text(error).foregroundStyle(.white).padding()
                 } else if editor.selected.count == 1, let url = editor.selected.first {
-                    PhotoTile(url: url, size: 2400, settings: editor.adjustments(for: url),
-                              geometry: editor.geometry(for: url), zoom: $editor.zoom, revision: editor.photoRevision,
+                    PhotoTile(url: editor.imageSource(for: url), size: 2400, settings: editor.adjustments(for: url),
+                              geometry: editor.geometry(for: url), zoom: $editor.zoom, revision: editor.photoRevision(for: url),
+                              comparisonURL: url, filmstripPreviews: editor.filmstripPreviews,
                               cropEditor: section == .geometry && editor.geometry(for: url).crop != nil
                                 ? Binding(get: { editor.geometry(for: url).crop ?? ImageGeometry.centeredCrop },
                                           set: { rect in editor.editGeometry { $0.crop = rect } }) : nil)
+                        .overlay { aiProcessingOverlay(for: url, size: 40) }
                         .id(url)
                 } else if !editor.selected.isEmpty {
                     ScrollView {
@@ -111,9 +121,10 @@ struct EditorView: View {
                             ForEach(editor.photos.filter { editor.selected.contains($0) }, id: \.self) { url in
                                 Button { editor.select(url) } label: {
                                     VStack(alignment: .leading, spacing: 5) {
-                                        PhotoTile(url: url, size: 420, settings: editor.adjustments(for: url), geometry: editor.geometry(for: url), revision: editor.photoRevision)
+                                        PhotoTile(url: editor.imageSource(for: url), size: 420, settings: editor.adjustments(for: url), geometry: editor.geometry(for: url), revision: editor.photoRevision(for: url))
                                             .frame(height: 126)
                                             .background(.white.opacity(0.06))
+                                            .overlay { aiProcessingOverlay(for: url, size: 24) }
                                             .clipShape(.rect(cornerRadius: 6))
                                         Text(url.lastPathComponent).font(.caption).foregroundStyle(.white)
                                             .lineLimit(1).truncationMode(.middle)
@@ -162,11 +173,32 @@ struct EditorView: View {
                 LazyHStack(spacing: 7) {
                     ForEach(editor.photos, id: \.self) { url in
                         let selected = editor.selected.contains(url)
-                        Button { editor.select(url) } label: {
+                        let source = editor.imageSource(for: url)
+                        let hasAI = source != url
+                        Button {
+                            let previous = editor.selected
+                            editor.select(url)
+                            if editor.selected != previous {
+                                selectionFromFilmstrip = editor.selected
+                            }
+                        } label: {
                             VStack(spacing: 3) {
-                                PhotoTile(url: url, size: 240, settings: editor.adjustments(for: url), geometry: editor.geometry(for: url), cropLandscape: true, showsError: false, revision: editor.photoRevision)
+                                PhotoTile(url: source, size: 240, settings: editor.adjustments(for: url), geometry: editor.geometry(for: url), cropLandscape: true, showsError: false, revision: editor.photoRevision(for: url),
+                                          filmstripPreviews: editor.filmstripPreviews)
                                     .frame(width: 88, height: 60)
+                                    .overlay { aiProcessingOverlay(for: url, size: 18) }
                                     .clipShape(.rect(cornerRadius: 4))
+                                    .overlay(alignment: L.rtl ? .topLeading : .topTrailing) {
+                                        if hasAI && editor.aiProcessingPhoto != url {
+                                            Image(systemName: "sparkles")
+                                                .font(.system(size: 8, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                                .shadow(color: .black.opacity(0.65), radius: 1)
+                                                .padding(5)
+                                                .accessibilityHidden(true)
+                                                .allowsHitTesting(false)
+                                        }
+                                    }
                                 Text(url.lastPathComponent).font(.caption2).lineLimit(1).truncationMode(.middle)
                             }
                             .frame(width: 90).padding(4)
@@ -176,31 +208,52 @@ struct EditorView: View {
                             }
                         }.buttonStyle(.plain).help(url.lastPathComponent)
                             .accessibilityLabel(url.lastPathComponent)
+                            .accessibilityValue(hasAI ? L.ai("AI edited", "Обработано AI") : "")
                             .accessibilityAddTraits(selected ? .isSelected : [])
+#if GALLERY_PERFORMANCE_TEST
+                            .background(GalleryProbeAnchor(id: .thumbnail(url)))
+#endif
                     }
                 }.padding(8)
             }.frame(height: 105)
                 .onChange(of: editor.selected) { _, selection in
-                    if selection.count == 1, let url = selection.first {
-                        withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo(url) }
+                    let clickedInFilmstrip = selection == selectionFromFilmstrip
+                    selectionFromFilmstrip = nil
+                    if !clickedInFilmstrip, selection.count == 1, let url = selection.first {
+                        proxy.scrollTo(url)
                     }
                 }
         }
     }
 
+    @ViewBuilder
+    private func aiProcessingOverlay(for url: URL, size: CGFloat) -> some View {
+        if editor.aiProcessingPhoto == url {
+            Color.black.opacity(0.45)
+                .overlay {
+                    AIProcessingSymbol(size: size)
+                        .frame(width: size * 1.4, height: size * 1.4)
+                }
+                .accessibilityLabel(L.ai("AI processing", "Обработка AI"))
+                .allowsHitTesting(false)
+        }
+    }
+
     var inspector: some View {
-        let disabled = editor.selected.isEmpty || editor.progress != nil || editor.movingToTrash
+        let disabled = editor.selected.isEmpty || editor.progress != nil || editor.movingToTrash || editor.aiRunning
         return VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        sectionHeader(editor.selected.count > 1 ? .groupEdits : .edit, for: .adjustments)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    sectionHeader(editor.selected.count > 1 ? .groupEdits : .edit, for: .adjustments)
+                    if editor.canResetSelectionEdits && !disabled {
                         Button { editor.resetSelectionEdits() } label: {
                             Image(systemName: "arrow.counterclockwise")
                         }.help(L.text(.reset)).accessibilityLabel(L.text(.reset))
-                            .disabled(!editor.canResetSelectionEdits || disabled)
                     }
-                    if section == .adjustments {
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                if section == .adjustments {
+                    inspectorContent {
                         VStack(alignment: .leading, spacing: 17) {
                             HDRCheckbox(state: editor.selectionHDR) {
                                 editor.setSelectionHDR(editor.selectionHDR != .on)
@@ -213,21 +266,40 @@ struct EditorView: View {
                             adjustment(.tint, .tint, "slider.horizontal.3")
                         }.disabled(disabled)
                     }
+                }
 
-                    Divider()
-                    HStack {
-                        sectionHeader(.cropAndResize, for: .geometry)
+                Divider()
+                HStack {
+                    sectionHeader(.cropAndResize, for: .geometry)
+                    if editor.canResetGeometry && !disabled {
                         Button { editor.resetGeometry() } label: {
                             Image(systemName: "arrow.counterclockwise")
                         }.help(L.text(.resetGeometry)).accessibilityLabel(L.text(.resetGeometry))
-                            .disabled(!editor.canResetGeometry || disabled)
                     }
-                    if section == .geometry {
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                if section == .geometry {
+                    inspectorContent {
                         GeometryInspector(editor: editor)
                             .disabled(disabled)
                     }
-                }.padding(14)
+                }
+
+                Divider()
+                sectionHeader("AI", for: .ai)
+                    .fixedSize(horizontal: false, vertical: true)
+#if GALLERY_PERFORMANCE_TEST
+                    .background(GalleryProbeAnchor(id: .aiSection))
+#endif
+                if section == .ai {
+                    AIInspector(editor: editor, ai: ai)
+                }
+
+                if section == nil {
+                    Spacer(minLength: 0)
+                }
             }
+            .padding(14)
             Divider()
             Button { showsExportOptions = true } label: {
                 Label(L.text(.process), systemImage: "square.and.arrow.down")
@@ -239,14 +311,26 @@ struct EditorView: View {
         .background(.regularMaterial)
     }
 
+    private func inspectorContent<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
     private func sectionHeader(_ label: L, for target: InspectorSection) -> some View {
+        sectionHeader(L.text(label), for: target)
+    }
+
+    private func sectionHeader(_ label: String, for target: InspectorSection) -> some View {
         Button {
             section = section == target ? nil : target
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: section == target ? "chevron.down" : (L.rtl ? "chevron.left" : "chevron.right"))
                     .font(.caption.weight(.semibold))
-                Text(L.text(label)).font(.headline)
+                Text(label).font(.headline)
                 Spacer(minLength: 0)
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -380,12 +464,12 @@ private struct ExportOptionsView: View {
             HStack {
                 Spacer()
                 Button(L.text(.cancel)) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(L.text(.chooseDestination)) { onContinue(options) }
+                Button(L.text(options.overwriteExisting ? .save : .chooseDestination)) { onContinue(options) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!options.isValid)
                 PhotoShareButton(photos: photos, options: options)
                     .fixedSize()
-                    .disabled(options.overwriteExisting || !options.isValid || photos.isEmpty)
+                    .disabled(photos.isEmpty)
             }
         }
         .padding(22)
@@ -505,6 +589,42 @@ private struct ResettableSlider: NSViewRepresentable {
     }
 }
 
+private struct AIProcessingSymbol: NSViewRepresentable {
+    let size: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let pulseKey = "aiOpacityPulse"
+
+    final class SymbolView: NSImageView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> SymbolView {
+        let view = SymbolView()
+        view.wantsLayer = true
+        view.imageScaling = .scaleNone
+        view.contentTintColor = .white
+        view.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: size, weight: .semibold))
+        return view
+    }
+
+    func updateNSView(_ view: SymbolView, context: Context) {
+        guard let layer = view.layer else { return }
+        if reduceMotion {
+            layer.removeAnimation(forKey: Self.pulseKey)
+        } else if layer.animation(forKey: Self.pulseKey) == nil {
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 1
+            pulse.toValue = 0.35
+            pulse.duration = 0.65
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(pulse, forKey: Self.pulseKey)
+        }
+    }
+}
+
 struct PhotoTile: View {
     let url: URL
     let size: Int
@@ -514,10 +634,13 @@ struct PhotoTile: View {
     var showsError = true
     var zoom: Binding<Double>?
     var revision = 0
+    var comparisonURL: URL?
+    var filmstripPreviews: PhotoPreviewCache?
     var cropEditor: Binding<CGRect>?
     @State private var photoOrigin: CGPoint?
     @State private var image: CGImage?
     @State private var original: Original?
+    @State private var comparisonOriginal: Original?
     @State private var comparisonImage: CGImage?
     @State private var showsOriginal = false
 
@@ -530,17 +653,21 @@ struct PhotoTile: View {
 
     private struct Request: Equatable {
         let url: URL
+        let comparisonURL: URL?
         let settings: Adjustments
         let revision: Int
         let geometry: ImageGeometry
     }
 
     var body: some View {
+        let seed = zoom != nil && cropEditor == nil && !failed
+            ? filmstripPreviews?.image(for: url, revision: revision, adjustments: settings, geometry: geometry)
+            : nil
         GeometryReader { geometry in
             if let cropEditor, let image {
                 CropCanvas(image: image, crop: cropEditor, viewport: geometry.size)
-            } else if let zoom, let image {
-                zoomableImage(showsOriginal ? comparisonImage ?? image : image, in: geometry.size, zoom: zoom)
+            } else if let zoom, let displayed = image ?? seed {
+                zoomableImage(showsOriginal ? comparisonImage ?? displayed : displayed, in: geometry.size, zoom: zoom)
             } else {
                 ZStack {
                     if let image {
@@ -564,7 +691,7 @@ struct PhotoTile: View {
             photoOrigin = nil
             zoom?.wrappedValue = 1
         }
-        .task(id: Request(url: url, settings: settings, revision: revision,
+        .task(id: Request(url: url, comparisonURL: comparisonURL, settings: settings, revision: revision,
                           geometry: cropEditor == nil ? geometry : geometry.withoutCrop)) {
             if image != nil && settings != .init() {
                 try? await Task.sleep(for: .milliseconds(85))
@@ -576,17 +703,41 @@ struct PhotoTile: View {
             let cached = original.flatMap { $0.url == source && $0.revision == revision ? $0.image : nil }
             let transform = cropEditor == nil ? geometry : geometry.withoutCrop
             let compare = zoom != nil
-            let (base, rendered, comparison) = await Task.detached(priority: .userInitiated) {
+            let comparisonSource = comparisonURL ?? source
+            let cachedComparison = comparisonOriginal.flatMap {
+                $0.url == comparisonSource && $0.revision == revision ? $0.image : nil
+            }
+            let worker = Task.detached(priority: compare ? .userInitiated : .utility) {
                 let base = cached ?? Imaging.thumbnail(source, size: limit)
+                try Task.checkCancellation()
                 let edited = base.flatMap { Imaging.adjustedPreview($0, adjustments: adjustments, geometry: transform, limit: limit) }
-                let comparison = compare ? base.flatMap {
+                let comparisonBase: CGImage?
+                if compare, source != comparisonSource {
+                    comparisonBase = cachedComparison ?? Imaging.thumbnail(comparisonSource, size: limit)
+                } else {
+                    comparisonBase = compare ? base : nil
+                }
+                let comparison = comparisonBase.flatMap {
                     Imaging.adjustedPreview($0, adjustments: .init(), geometry: transform, limit: limit)
-                } : nil
-                return (base, edited, comparison)
-            }.value
-            guard !Task.isCancelled else { return }
+                }
+                return (base, comparisonBase, edited, comparison)
+            }
+            let outcome = await withTaskCancellationHandler {
+                try? await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, let (base, comparisonBase, rendered, comparison) = outcome else { return }
             if zoom != nil, let base {
                 original = Original(url: source, revision: revision, image: base)
+            }
+            if source != comparisonSource, let comparisonBase {
+                comparisonOriginal = Original(url: comparisonSource, revision: revision, image: comparisonBase)
+            } else {
+                comparisonOriginal = nil
+            }
+            if !compare, let rendered {
+                filmstripPreviews?.save(rendered, for: source, revision: revision, adjustments: adjustments, geometry: transform)
             }
             image = rendered
             comparisonImage = comparison
@@ -604,6 +755,12 @@ struct PhotoTile: View {
                 .resizable()
                 .frame(width: frame.width, height: frame.height)
                 .position(x: frame.midX, y: frame.midY)
+#if GALLERY_PERFORMANCE_TEST
+                .background(GalleryProbeAnchor(id: .preview(comparisonURL ?? url)))
+                .background {
+                    if self.image != nil { GalleryProbeAnchor(id: .fullPreview(comparisonURL ?? url)) }
+                }
+#endif
         }
         .frame(width: viewport.width, height: viewport.height)
         .clipped()

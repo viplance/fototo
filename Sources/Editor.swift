@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 final class Editor: ObservableObject {
+    let filmstripPreviews = PhotoPreviewCache()
     @Published var folder: URL?
     @Published var photos: [URL] = []
     @Published var selected: Set<URL> = [] {
@@ -13,15 +14,18 @@ final class Editor: ObservableObject {
     @Published var zoom = 1.0
     nonisolated static let zoomRange = 1.0...8.0
     @Published private var photoEdits: [String: PhotoEdits] = [:]
-    @Published private(set) var photoRevision = 0
+    @Published private var photoRevisions: [URL: Int] = [:]
+    @Published private var aiSources: Set<URL> = []
     @Published var roots: [URL] = []
     @Published var progress: ExportProgress?
     @Published var result: BatchResult?
     @Published var loading = false
     @Published private(set) var movingToTrash = false
     var canMoveToTrash: Bool {
-        !selected.isEmpty && progress == nil && !movingToTrash
+        !selected.isEmpty && progress == nil && !movingToTrash && !aiRunning
     }
+    @Published var aiProcessingPhoto: URL?
+    var aiRunning: Bool { aiProcessingPhoto != nil }
     @Published var folderError: String?
     private var anchor: URL?
     private var folderGrants: [URL: FolderGrant] = [:]
@@ -45,6 +49,7 @@ final class Editor: ObservableObject {
 
     struct ExportItem: Sendable {
         let url: URL
+        var aiSource: URL? = nil
         let adjustments: Adjustments
         var geometry = ImageGeometry()
     }
@@ -62,7 +67,7 @@ final class Editor: ObservableObject {
     }
 
     func openFolder() {
-        guard progress == nil, !movingToTrash else { return }
+        guard progress == nil, !movingToTrash, !aiRunning else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -77,28 +82,32 @@ final class Editor: ObservableObject {
     }
 
     func load(_ url: URL) {
-        guard progress == nil, !movingToTrash else { return }
+        guard progress == nil, !movingToTrash, !aiRunning else { return }
         flushFolderEdits()
         loadTask?.cancel()
         let readEdits = folderStorage[url.path] == nil || folderStorage[url.path]?.readError != nil
         folder = url
         photos = []
+        aiSources = []
+        photoRevisions = [:]
+        filmstripPreviews.removeAll()
         clear()
         folderError = nil
         loading = true
         loadTask = Task {
             let (result, sidecar) = await Task.detached(priority: .userInitiated) {
-                let files = Result { try Imaging.photos(in: url) }
+                let files = Result { try Imaging.photoCatalog(in: url) }
                 let sidecar = readEdits ? Result { try FolderEdits.read(in: url) } : nil
                 return (files, sidecar)
             }.value
             guard !Task.isCancelled else { return }
             loading = false
             switch result {
-            case .success(let files):
-                if let sidecar { restoreFolderEdits(sidecar, for: url, photos: files) }
-                photos = files
-                if let first = files.first { select(first, modifiers: []) }
+            case .success(let catalog):
+                if let sidecar { restoreFolderEdits(sidecar, for: url, photos: catalog.photos) }
+                aiSources = catalog.aiSources
+                photos = catalog.photos
+                if let first = catalog.photos.first { select(first, modifiers: []) }
             case .failure(let error):
                 folderError = error.localizedDescription
             }
@@ -290,10 +299,28 @@ final class Editor: ObservableObject {
         }
     }
 
+    func imageSource(for original: URL) -> URL {
+        aiSources.contains(original) ? original.appendingPathExtension("ai") : original
+    }
+
+    func photoRevision(for original: URL) -> Int {
+        photoRevisions[original, default: 0]
+    }
+
+    func setAIImage(for original: URL, available: Bool) {
+        if available {
+            if !aiSources.contains(original) { aiSources.insert(original) }
+        } else {
+            aiSources.remove(original)
+        }
+        photoRevisions[original, default: 0] += 1
+    }
+
     func exportSelection() -> [ExportItem] {
         photos.compactMap { url in
             guard selected.contains(url) else { return nil }
-            return ExportItem(url: url, adjustments: adjustments(for: url), geometry: geometry(for: url))
+            let source = imageSource(for: url)
+            return ExportItem(url: url, aiSource: source == url ? nil : source, adjustments: adjustments(for: url), geometry: geometry(for: url))
         }
     }
 
@@ -320,6 +347,8 @@ final class Editor: ObservableObject {
 
             photos.removeAll { trashed.contains($0) }
             selected.subtract(trashed)
+            aiSources.subtract(trashed)
+            for url in trashed { photoRevisions[url] = nil }
             forgetEdits(for: trashed)
             if let anchor, trashed.contains(anchor) { self.anchor = photos.first(where: selected.contains) }
             movingToTrash = false
@@ -338,19 +367,11 @@ final class Editor: ObservableObject {
     }
 
     func process(options: ExportOptions) {
-        guard !selected.isEmpty, progress == nil, !movingToTrash, options.isValid else { return }
+        guard !selected.isEmpty, progress == nil, !movingToTrash, !aiRunning, options.isValid else { return }
         let batch = exportSelection()
         guard !batch.isEmpty else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.message = L.text(.output)
-        panel.prompt = L.text(.process)
-        panel.directoryURL = folder
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-
         if options.overwriteExisting {
+            guard let folder else { return }
             let confirmation = NSAlert()
             confirmation.alertStyle = .warning
             confirmation.messageText = L.text(.overwriteQuestion)
@@ -359,7 +380,18 @@ final class Editor: ObservableObject {
             cancel.keyEquivalent = "\u{1b}"
             confirmation.addButton(withTitle: L.text(.overwriteFiles)).hasDestructiveAction = true
             guard confirmation.runModal() == .alertSecondButtonReturn else { return }
+            startExport(batch, to: folder, options: options)
+            return
         }
+
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = L.text(.output)
+        panel.prompt = L.text(.process)
+        panel.directoryURL = folder
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
         startExport(batch, to: destination, options: options)
     }
 
@@ -370,7 +402,7 @@ final class Editor: ObservableObject {
     }
 
     func startExport(_ batch: [ExportItem], to destination: URL, options: ExportOptions) {
-        guard progress == nil, !batch.isEmpty, !movingToTrash else { return }
+        guard progress == nil, !batch.isEmpty, !movingToTrash, !aiRunning else { return }
         let destinationGrant = FolderGrant(url: destination)
         result = nil
         progress = ExportProgress(total: batch.count)
@@ -388,7 +420,8 @@ final class Editor: ObservableObject {
                 let worker = Task.detached(priority: .userInitiated) { [written] in
                     Result {
                         let output = try Imaging.export(item.url, to: destination, adjustments: item.adjustments,
-                                                        options: options, geometry: item.geometry, sourcePaths: sources, writtenPaths: written)
+                                                        options: options, geometry: item.geometry, sourcePaths: sources, writtenPaths: written,
+                                                        imageSource: item.aiSource)
                         let path = Imaging.pathKey(output)
                         return (path, options.overwriteExisting && path == Imaging.pathKey(item.url))
                     }
@@ -414,11 +447,12 @@ final class Editor: ObservableObject {
             // An in-place export has already applied these edits to the new source pixels.
             forgetEdits(for: replacedSources)
             if let current = folder, Imaging.pathKey(current) == Imaging.pathKey(destination) {
-                let files = await Task.detached { try? Imaging.photos(in: current) }.value
-                if folder == current, !loading, let files {
-                    photos = files
-                    selected.formIntersection(files)
-                    if options.overwriteExisting && summary.saved > 0 { photoRevision += 1 }
+                let catalog = await Task.detached { try? Imaging.photoCatalog(in: current) }.value
+                if folder == current, !loading, let catalog {
+                    aiSources = catalog.aiSources
+                    photos = catalog.photos
+                    selected.formIntersection(catalog.photos)
+                    for url in replacedSources { photoRevisions[url, default: 0] += 1 }
                 }
             }
             result = summary

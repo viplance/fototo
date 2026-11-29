@@ -47,12 +47,18 @@ struct GeometryInspector: View {
             }
         }
         .id(editor.selected)
-        .task(id: photo) {
+        .task(id: SizeRequest(photo: photo, revision: photo.map(editor.photoRevision(for:)) ?? 0)) {
             sourceSize = nil
             guard let photo else { return }
-            let size = await Task.detached { Imaging.pixelSize(photo) }.value
+            let source = editor.imageSource(for: photo)
+            let size = await Task.detached { Imaging.pixelSize(source) }.value
             if !Task.isCancelled { sourceSize = size }
         }
+    }
+
+    private struct SizeRequest: Equatable {
+        let photo: URL?
+        let revision: Int
     }
 
     private func common(_ values: [Int?]) -> Int? {

@@ -1,9 +1,11 @@
 Fototo Privacy Policy
-Effective November 28, 2026
+Effective November 29, 2026
 
-Fototo is an offline macOS photo editor. The app does not collect, transmit, sell, or share personal data. It has no accounts, advertising, analytics, tracking, or third-party SDKs.
+Fototo is a macOS photo editor with optional AI editing. The developer does not collect or sell personal data. It has no accounts, advertising, analytics, tracking, or third-party SDKs.
 
-In the Mac App Store version, macOS grants Fototo access to folders you select. Fototo uses that access to list and preview images, apply your edits, export copies, and move files you explicitly confirm to the macOS Trash. Photo data and adjustments are processed on your Mac. When you choose Share and select a service in the macOS sharing menu, macOS provides the exported photos to that service. Fototo does not upload photos or their metadata itself.
+In the Mac App Store version, macOS grants Fototo access to folders you select. Fototo uses that access to list and preview images, apply your edits, export copies, and move files you explicitly confirm to the macOS Trash. Standard editing and export run on your Mac. When you choose Share and select a service in the macOS sharing menu, macOS provides the exported photos to that service.
+
+When you configure the AI panel, Fototo stores your API key in the macOS Keychain and contacts the selected provider (OpenAI or Google) to list available models. When you confirm an AI run, Fototo sends your prompt and a copy of each selected photo to that provider. The provider handles those requests under its privacy terms. Fototo stores recent prompts in local app preferences and writes AI results beside the originals as .ai files. Use Reset in the AI panel to remove those results.
 
 Fototo keeps folder access for the current session. Quit the app to end that access, and choose a folder again to grant it in a later session. When you edit photos, Fototo writes filenames and edit settings to a hidden .fototo.json file in that folder. Fototo reads those edits when you reopen the folder. You can delete the settings file in Finder. Exported files stay in the folder you choose. Files moved to Trash stay under your control in Finder. You can remove those files through Finder. Fototo keeps no server-side data to delete.
 

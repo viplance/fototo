@@ -10,6 +10,12 @@ struct Smoke {
         checkSelection()
         checkViewport()
         checkHDRColor()
+        let nanoBanana = "gemini-nano-banana-2.1"
+        let flash = "gemini-3.1-flash-image-preview"
+        precondition(AIProvider.geminiImageModel(named: "models/" + nanoBanana, methods: ["generateContent"]) == nanoBanana)
+        precondition(AIProvider.geminiImageModel(named: "models/" + nanoBanana, methods: []) == nil)
+        precondition(AIProvider.gemini.recommended(from: [flash, nanoBanana]) == nanoBanana)
+        precondition(AIProvider.gemini.recommended(from: [flash]) == flash)
         for strings in L.translations.values {
             precondition(strings.count == L.allCases.count)
             for key in [L.done, .failed, .of, .processing] {
@@ -72,6 +78,7 @@ struct Smoke {
 
         try checkExportOptions(source: url, folder: explicit)
         try checkGeometry(source: url, folder: explicit)
+        try await checkAIVersion(in: folder)
         try checkPhotoAdjustments(source: url, folder: explicit)
         try checkHDRDisplay(folder: explicit)
         try await checkExportCancellation(source: url, folder: explicit)
@@ -80,6 +87,52 @@ struct Smoke {
         let source = try Data(contentsOf: url)
         precondition(source == original)
         print("Selection, localization, preview, JPG, PNG, SDR HEIC, adaptive HDR, HDR color, per-photo adjustments, naming, compression, overwrite, collision handling, export cancellation, portable folder edits, and native share representations, anchored zoom, crop, rotation, and resize passed.")
+    }
+
+    @MainActor
+    static func checkAIVersion(in folder: URL) async throws {
+        let directory = folder.appendingPathComponent("ai-test", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let original = directory.appendingPathComponent("photo.png")
+        let variant = original.appendingPathExtension("ai")
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        func write(_ url: URL, width: Int) throws {
+            let image = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: width, height: 12))
+            try Imaging.context.writePNGRepresentation(of: image, to: url, format: .RGBA8, colorSpace: colorSpace)
+        }
+
+        try write(original, width: 20)
+        try write(variant, width: 40)
+        let editor = Editor()
+        editor.load(directory)
+        while editor.loading { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(editor.photos.map(\.lastPathComponent) == ["photo.png"])
+        let selected = editor.photos[0]
+        let item = editor.exportSelection()[0]
+        precondition(item.aiSource?.lastPathComponent == "photo.png.ai")
+        precondition(Imaging.thumbnail(variant, size: 100)?.width == 40)
+
+        let output = try Imaging.export(item.url, to: directory, adjustments: .init(),
+                                        geometry: .init(width: 30), imageSource: item.aiSource)
+        precondition(output.lastPathComponent == "photo 2.png")
+        precondition(Imaging.pixelSize(output) == CGSize(width: 30, height: 9))
+
+        editor.aiProcessingPhoto = selected
+        let other = directory.appendingPathComponent("other.png")
+        editor.select(other, modifiers: [])
+        precondition(editor.selected == [other])
+        editor.select(selected, modifiers: [])
+        try write(variant, width: 32)
+        let revision = editor.photoRevision(for: selected)
+        editor.setAIImage(for: selected, available: true)
+        precondition(editor.photoRevision(for: selected) == revision + 1)
+        precondition(editor.photoRevision(for: other) == 0)
+        precondition(Imaging.pixelSize(editor.imageSource(for: selected))?.width == 32)
+        try FileManager.default.removeItem(at: variant)
+        editor.setAIImage(for: selected, available: false)
+        editor.aiProcessingPhoto = nil
+        precondition(editor.exportSelection()[0].aiSource == nil)
+        precondition(Imaging.pixelSize(original)?.width == 20)
     }
 
     static func checkExportOptions(source: URL, folder: URL) throws {
@@ -347,7 +400,10 @@ struct Smoke {
         let options = ExportOptions(prefix: "Shared-", suffix: "-Edited", format: .heic, quality: 0.8)
         let providers = PhotoSharing.providers(for: photos + photos, options: options)
         precondition(providers.map(\.suggestedName) == ["Shared-Test-Edited.heic", "Shared-Test-Edited 2.heic"])
-        precondition(PhotoSharing.providers(for: photos, options: .init(overwriteExisting: true)).isEmpty)
+        let overwrite = ExportOptions(overwriteExisting: true, prefix: "../", format: .jpeg)
+        precondition(PhotoSharing.providers(for: photos, options: overwrite).first?.suggestedName == "Test.heic")
+        let invalidName = ExportOptions(prefix: "../", format: .jpeg)
+        precondition(PhotoSharing.providers(for: photos, options: invalidName).first?.suggestedName == "Test.jpg")
 
         let type = UTType.heic.identifier
         let provider = providers[0]

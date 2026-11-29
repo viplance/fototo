@@ -1,8 +1,13 @@
 import Foundation
 
 enum PhotoSharing {
-    static func providers(for photos: [Editor.ExportItem], options: ExportOptions) -> [NSItemProvider] {
-        guard !options.overwriteExisting, options.isValid else { return [] }
+    static func providers(for photos: [Editor.ExportItem], options requested: ExportOptions) -> [NSItemProvider] {
+        let options: ExportOptions
+        if requested.overwriteExisting || !requested.isValid {
+            options = ExportOptions(format: requested.overwriteExisting ? nil : requested.format, quality: requested.quality)
+        } else {
+            options = requested
+        }
         let queue = DispatchQueue(label: "Fototo.PhotoSharing", qos: .userInitiated)
         var usedNames: Set<String> = []
 
@@ -23,7 +28,7 @@ enum PhotoSharing {
                 queue.async {
                     do {
                         if progress.isCancelled { throw CancellationError() }
-                        let data = try Imaging.exportData(photo.url, adjustments: photo.adjustments,
+                        let data = try Imaging.exportData(photo.aiSource ?? photo.url, adjustments: photo.adjustments,
                                                           type: type, quality: options.quality, geometry: photo.geometry)
                         if progress.isCancelled { throw CancellationError() }
                         progress.completedUnitCount = 1
